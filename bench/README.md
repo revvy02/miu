@@ -28,8 +28,8 @@ work lands on each in proportion to what it allocates. The change is the median 
 of 100 walk pairs. Use it to judge any change smaller than ~10%.
 
 Both copies get retained-scope from the path `dev.project.json` mounts. When the change is in
-retained-scope itself, point `dev.project.json` at `../retained-scope/src` for the candidate and
-pass the installed copy for the baseline, e.g.
+retained-scope itself, point `dev.project.json` at the `src` of a retained-scope checkout for the
+candidate and pass the installed copy for the baseline, e.g.
 `--baseline-retained-scope roblox_packages/.pesde/revvy02_retained-scope@0.1.1/retained-scope/src`.
 
 The table shows the median µs per walk and per miu node, and roughly how many KB each walk
