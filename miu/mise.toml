@@ -1,6 +1,6 @@
 [tools]
-"ubi:UpliftGames/wally" = "v0.3.2"
-"ubi:pesde-pkg/pesde" = "latest"
+"github:UpliftGames/wally" = "v0.3.2"
+"github:pesde-pkg/pesde" = "latest"
 
 [tasks.install]
 description = "Install packages (pesde)"
