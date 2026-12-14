@@ -1,3 +1,4 @@
+--!optimize 2
 local Miu = require("../miu")
 
 local function Activated(cooldown, instance)
@@ -10,14 +11,20 @@ local function Activated(cooldown, instance)
 
 	node.pressed = pressed
 
-	-- Rising edge + cooldown
-	local now = os.clock()
-	local activated = pressed and not wasPressed and (now - (node.lastActivated or 0)) >= (cooldown or 0)
-	if activated then
-		node.lastActivated = now
+	-- Rising edge + cooldown (only read os.clock() on an actual rising edge)
+	if pressed and not wasPressed then
+		local cd = cooldown or 0
+		if cd <= 0 then
+			return true
+		end
+		local now = os.clock()
+		if now - (node.lastActivated or 0) >= cd then
+			node.lastActivated = now
+			return true
+		end
 	end
 
-	return activated
+	return false
 end
 
 return Activated

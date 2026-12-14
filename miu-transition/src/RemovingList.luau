@@ -1,49 +1,5 @@
+--!optimize 2
 local Miu = require("../miu")
-
---[[
-	RemovingList - Array persistence with keying and stable ordering
-
-	The ordered counterpart to RemovingDictionary, same design: persistent
-	state on the node (no per-frame table allocations beyond first-seen
-	records), lifetime-driven removal with automatic recovery when a key
-	reappears before its lifetime expires.
-
-	Records persist per key and are refreshed in place each frame:
-		{ index, key, value, timestamp, seq }
-		- index: position in the source array (remembered while removing)
-		- key: from keyer(item), or item.id
-		- value: the source item (last seen)
-		- timestamp: first-seen time, preserved across frames and recovery
-		- seq: first-seen order, strictly increasing
-
-	Entries sort by (index, seq): items follow input order, removed items
-	hold their remembered position, and ties order by first appearance.
-	The tiebreak must be `seq`, not `timestamp`: same-frame records share
-	one clock reading, and a removed row ties on index with the row that
-	shifted up into its slot — with equal timestamps the sort is arbitrary
-	and the exiting row can jump below its successor mid-animation.
-
-	Returns (entries, removing):
-		entries: { record } — sorted, rebuilt in place each frame
-		removing: { [key]: number } — removal start time per removing key
-
-	Both returned tables are the live internal ones: iterate, don't retain
-	or mutate.
-
-	Its state is a miu node in the scope it's called from. Without an `id`
-	that node is the next in the scope's call order, like any miu node, so
-	several lists can share a scope as long as their calls always run in the
-	same order. Pass `id` for a list that's called conditionally or in a loop.
-
-	Usage:
-		local entries, removing = RemovingList(items)
-		for i, record in entries do
-			-- record.key, record.value, removing[record.key]
-		end
-
-		-- one list per ring, in a loop: each under its ring's name
-		local entries, removing = RemovingList(ring.buttons, keyer, lifetime, ring.name)
-]]
 
 local function byIndexThenSeq(a, b)
 	if a.index ~= b.index then
@@ -65,11 +21,18 @@ local function RemovingList(items, keyer, lifetime, id)
 		state.records = records
 		state.removing = removing
 		state.entries = entries
+		state.recordCount = 0
+		state.removingCount = 0
 	end
 
-	local t0 = os.clock()
 	local frame = (state.frame or 0) + 1
 	state.frame = frame
+
+	local recordCount = state.recordCount
+	local removingCount = state.removingCount
+	local steadyOrder = removingCount == 0
+	local t0: number? = nil
+	local seen = 0
 
 	-- Refresh records in place; allocate only for first-seen keys
 	for i, item in items do
@@ -78,39 +41,85 @@ local function RemovingList(items, keyer, lifetime, id)
 		if record then
 			record.index = i
 			record.value = item
-			record.stamp = frame
+			if record.stamp ~= frame then
+				record.stamp = frame
+				seen += 1
+			end
 		else
+			if not t0 then
+				t0 = os.clock()
+			end
 			local seq = (state.seq or 0) + 1
 			state.seq = seq
-			records[key] = { index = i, key = key, value = item, timestamp = t0, seq = seq, stamp = frame }
+			record = { index = i, key = key, value = item, timestamp = t0, seq = seq, stamp = frame }
+			records[key] = record
+			recordCount += 1
+			seen += 1
 		end
-		if removing[key] then -- cancel removal
+		if removingCount > 0 and removing[key] then -- cancel removal
 			removing[key] = nil
+			removingCount -= 1
+		end
+		if steadyOrder then
+			entries[i] = record
 		end
 	end
 
-	-- Records not stamped this frame have left the input (arrays have no keyed
-	-- lookup, so the stamp stands in for RemovingDictionary's `dict[k] == nil`)
-	for key, record in records do
-		if record.stamp ~= frame and not removing[key] then
-			removing[key] = t0
+	-- Only scan records for departures when fewer distinct keys were seen than tracked
+	if seen < recordCount then
+		if not t0 then
+			t0 = os.clock()
+		end
+		for key, record in records do
+			if record.stamp ~= frame and not removing[key] then
+				removing[key] = t0
+				removingCount += 1
+			end
 		end
 	end
 
 	-- Complete removals past their lifetime
-	for key, t1 in removing do
-		if t0 - t1 >= lifetime then
-			records[key] = nil
-			removing[key] = nil
+	if removingCount > 0 then
+		if not t0 then
+			t0 = os.clock()
+		end
+		for key, t1 in removing do
+			if (t0 :: number) - t1 >= lifetime then
+				records[key] = nil
+				removing[key] = nil
+				recordCount -= 1
+				removingCount -= 1
+			end
 		end
 	end
 
-	-- Rebuild the ordered view in place
-	table.clear(entries)
-	for _, record in records do
-		table.insert(entries, record)
+	state.recordCount = recordCount
+	state.removingCount = removingCount
+
+	-- Steady state (no exiting items at start or end): entries[1..#items] was populated in exact order
+	if steadyOrder and removingCount == 0 then
+		local nItems = #items
+		local nEntries = #entries
+		if nEntries > nItems then
+			for i = nItems + 1, nEntries do
+				entries[i] = nil
+			end
+		end
+	elseif removingCount == 0 then
+		-- All removals just finished/canceled this frame: populate directly by index without sorting
+		table.clear(entries)
+		for _, record in records do
+			entries[record.index] = record
+		end
+	else
+		table.clear(entries)
+		local len = 0
+		for _, record in records do
+			len += 1
+			entries[len] = record
+		end
+		table.sort(entries, byIndexThenSeq)
 	end
-	table.sort(entries, byIndexThenSeq)
 
 	return entries, removing
 end
