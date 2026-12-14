@@ -55,7 +55,9 @@ type function MiuProps(selector: type)
 	)
 	props:setproperty(
 		types.singleton("tags"),
-		types.optional(types.newtable(nil, { index = types.number, readresult = types.string, writeresult = types.string }))
+		types.optional(
+			types.newtable(nil, { index = types.number, readresult = types.string, writeresult = types.string })
+		)
 	)
 	props:setproperty(types.singleton("events"), types.optional(events))
 	props:setindexer(types.string, types.never)
@@ -187,6 +189,26 @@ local function events(node, instance, new, old)
 	end
 end
 
+local function mountProps(node, instance, newProps)
+	if PROFILER_LABELS then
+		debug.profilebegin("update")
+	end
+	for k, v in newProps do
+		if k == "tags" then
+			tags(instance, v, nil)
+		elseif k == "events" then
+			events(node, instance, v, nil)
+		elseif k == "attributes" then
+			attributes(instance, v, nil)
+		elseif k ~= "id" then
+			instance[k] = v
+		end
+	end
+	if PROFILER_LABELS then
+		debug.profileend()
+	end
+end
+
 local function update(node, newProps)
 	if PROFILER_LABELS then
 		debug.profilebegin("update")
@@ -221,27 +243,39 @@ local function push<C, T>(class: C & (string | ""), propsIn: MiuProps<C>?): MiuN
 	local node = MIU_PUSH(props.id)
 
 	if not node.mounted then
-		node.instance = Instance.new(class :: any)
+		local instance = Instance.new(class :: any)
+		node.instance = instance
 		-- Name the instance after its id so the Explorer reads as the tree you wrote. Auto-cursor
 		-- ids are numbers, which still beats a pile of identically named siblings. Creation only —
-		-- an id never changes, and an explicit Name prop wins (update() writes it right below).
+		-- an id never changes, and an explicit Name prop wins (mountProps writes it right below).
 		if props.Name == nil then
-			node.instance.Name = tostring(node.id)
+			instance.Name = tostring(node.id)
 		end
-		node.instance.Parent = node.parent.instance
-		node.parentInstance = node.parent.instance
 
 		node.events = {}
 		node.connections = {}
 
-		node.props = {}
+		-- Apply initial props BEFORE parenting to avoid N live DataModel / UI:Layout invalidations
+		-- on newly created elements.
+		mountProps(node, instance, props)
+		node.props = props
+
+		local parentInstance = node.parent.instance
+		if props.Parent == nil then
+			instance.Parent = parentInstance
+		end
+		node.parentInstance = parentInstance
 		node.mounted = true
-	elseif node.parentInstance ~= node.parent.instance then
+		return node :: any
+	end
+
+	if node.parentInstance ~= node.parent.instance then
 		-- Compared against the parent miu assigned last, not Instance.Parent: reading a property
 		-- is an engine call, per element per walk. Only miu parents these instances, so the two
 		-- agree; one reparented from outside miu is no longer moved back.
-		node.instance.Parent = node.parent.instance
-		node.parentInstance = node.parent.instance
+		local parentInstance = node.parent.instance
+		node.instance.Parent = parentInstance
+		node.parentInstance = parentInstance
 	end
 
 	update(node, props)

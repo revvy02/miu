@@ -5,7 +5,7 @@ local function unmounting(node)
 		end
 	end
 	if node.instance and not node.isPortal then
-		node.instance.Parent = nil
+		node.instance:Destroy()
 	end
 	node.parent.children[node.id] = nil
 	node.mounted = false
