@@ -1,8 +1,32 @@
+local Miu = require("../miu")
+local Portal = Miu.Portal
 local StyleRule = require("./StyleRule")
 local px = require("../miu_px").px
 
+local getFactor = (px :: any).factor or function()
+	return px.scale(1)
+end
+
 return function(palette, fonts)
 	local p = palette.palette
+	local parent = Miu.peek()
+	local target = parent and parent.instance
+	local factor = getFactor()
+
+	local group = Portal.push(target, "__ThemeRules")
+	if
+		group._themeFactor == factor
+		and group._themePalette == p
+		and group._themeFonts == fonts
+		and group._themeTarget == target
+	then
+		Miu.pop()
+		return
+	end
+	group._themeFactor = factor
+	group._themePalette = p
+	group._themeFonts = fonts
+	group._themeTarget = target
 
 	-------------------------------------------------------
 	-- TEXT BASE RESET (priority 0)
@@ -93,4 +117,6 @@ return function(palette, fonts)
 	StyleRule(".muted", { TextColor3 = p.overlay1 }, nil, 1)
 	StyleRule(".accent", { TextColor3 = p.sky }, nil, 1)
 	StyleRule(".disabled", { TextColor3 = p.surface2 }, nil, 1)
+
+	Portal.pop()
 end

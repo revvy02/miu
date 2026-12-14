@@ -1,11 +1,14 @@
 -- Builds a clean tag array, filtering nil/false values.
 -- Usage: tags("text", "label", isSelected and "selected", onPath and "on-path")
 return function(...): { string }
-	local result = {}
-	for i = 1, select("#", ...) do
+	local n = select("#", ...)
+	local result = table.create(n)
+	local len = 0
+	for i = 1, n do
 		local v = select(i, ...)
 		if v then
-			table.insert(result, v)
+			len += 1
+			result[len] = v
 		end
 	end
 	return result

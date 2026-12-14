@@ -1,5 +1,11 @@
+local Miu = require("../miu")
+local Portal = Miu.Portal
 local StyleRule = require("./StyleRule")
 local px = require("../miu_px").px
+
+local getFactor = (px :: any).factor or function()
+	return px.scale(1)
+end
 
 -- Markdown-like convenience aliases.
 -- Each rule is self-contained (doesn't depend on ThemeRules tags).
@@ -7,6 +13,24 @@ local px = require("../miu_px").px
 -- override these at priority 0.
 return function(palette, fonts)
 	local p = palette.palette
+	local parent = Miu.peek()
+	local target = parent and parent.instance
+	local factor = getFactor()
+
+	local group = Portal.push(target, "__MarkdownRules")
+	if
+		group._markdownFactor == factor
+		and group._markdownPalette == p
+		and group._markdownFonts == fonts
+		and group._markdownTarget == target
+	then
+		Miu.pop()
+		return
+	end
+	group._markdownFactor = factor
+	group._markdownPalette = p
+	group._markdownFonts = fonts
+	group._markdownTarget = target
 
 	local TEXT_RESET = {
 		BackgroundTransparency = 1,
@@ -31,4 +55,6 @@ return function(palette, fonts)
 	textRule(".p", { FontFace = fonts.inter.regular, TextSize = px(16), TextWrapped = true })
 
 	textRule(".code", { Font = Enum.Font.RobotoMono, TextSize = px(14) })
+
+	Portal.pop()
 end

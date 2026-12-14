@@ -1,10 +1,30 @@
+local Miu = require("../miu")
+local Portal = Miu.Portal
 local StyleRule = require("./StyleRule")
-
 local px = require("../miu_px").px
 
+local getFactor = (px :: any).factor or function()
+	return px.scale(1)
+end
+
+local EDGES = { { "l", "PaddingLeft" }, { "r", "PaddingRight" }, { "t", "PaddingTop" }, { "b", "PaddingBottom" } }
+local ZERO = UDim.new(0, 0)
+local R_FULL = UDim.new(1, 0)
+
 return function()
-	-- Spacing scale (px() is viewport-scaled and re-evaluated each rebuild, so
-	-- these are computed per call, not hoisted to module scope).
+	local parent = Miu.peek()
+	local target = parent and parent.instance
+	local factor = getFactor()
+
+	local group = Portal.push(target, "__WindRules")
+	if group._windFactor == factor and group._windTarget == target then
+		Miu.pop()
+		return
+	end
+	group._windFactor = factor
+	group._windTarget = target
+
+	-- Spacing scale (recomputed only when the px scale factor or target sheet changes).
 	local XS = px(1)
 	local SM = px(4)
 	local MD = px(8)
@@ -75,7 +95,6 @@ return function()
 	StyleRule("UIListLayout.gap-lg", { Padding = UDim.new(0, LG) })
 	StyleRule("UIListLayout.gap-xl", { Padding = UDim.new(0, XL) })
 
-	StyleRule("Frame", { BorderSizePixel = 0 })
 	StyleRule("ScrollingFrame", { BorderSizePixel = 0, ScrollBarThickness = SM, ScrollBarImageTransparency = 0.8 })
 
 	StyleRule(".group", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) })
@@ -85,7 +104,6 @@ return function()
 	-- Arrays, not maps: StyleRule nodes are auto-cursor keyed, so emission order must
 	-- be the same every rebuild.
 	local STEPS = { { "xs", XS }, { "sm", SM }, { "md", MD }, { "lg", LG }, { "xl", XL } }
-	local EDGES = { { "l", "PaddingLeft" }, { "r", "PaddingRight" }, { "t", "PaddingTop" }, { "b", "PaddingBottom" } }
 	for _, stepEntry in STEPS do
 		local step, size = stepEntry[1], stepEntry[2]
 		local v = UDim.new(0, size)
@@ -104,12 +122,10 @@ return function()
 	-- Corner radii. UICorner defaults every corner to CornerRadius (0, 8), so a
 	-- per-corner preset must set ALL FOUR corners (named = radius, rest = ZERO) —
 	-- any corner left unset would round to 8 instead of staying square.
-	local ZERO = UDim.new(0, 0)
 	local R_SM = UDim.new(0, SM)
 	local R_MD = UDim.new(0, MD)
 	local R_LG = UDim.new(0, LG)
 	local R_XL = UDim.new(0, XL)
-	local R_FULL = UDim.new(1, 0)
 
 	StyleRule(".corner-sm::UICorner", { CornerRadius = R_SM })
 	StyleRule(".corner-md::UICorner", { CornerRadius = R_MD })
@@ -177,4 +193,6 @@ return function()
 		Color = Color3.fromRGB(255, 255, 255),
 		BorderStrokePosition = Enum.BorderStrokePosition.Inner,
 	})
+
+	Portal.pop()
 end
