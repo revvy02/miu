@@ -1,3 +1,4 @@
+--!optimize 2
 local Miu = require("../miu")
 local curve = require("./curve")
 local presets = require("./presets")
@@ -10,10 +11,24 @@ export type Config = {
 	factor: number?,
 }
 
--- Cached so unscoped px() calls don't pay an Instance property read; re-hooked
--- on CurrentCamera replacement (respawn, streaming) so it never goes stale.
+-- Shared 1-slot table holding (currentCanvas or viewportScale) * PxScale so every px()
+-- call reads one array element with zero function calls and zero multiplies.
+local activeFactor: { number } = { 1 }
+local scaleMultiplier = 1
+
+-- Cached so unscoped px() and non-holder push() calls don't pay Instance property reads;
+-- re-hooked on CurrentCamera replacement (respawn, streaming) so it never goes stale.
+local viewportSize = Vector2.zero
 local viewportScale = 1
 local viewportConnection: RBXScriptConnection? = nil
+
+local canvasStack: { number } = {}
+local depth = 0
+local currentCanvas: number? = nil
+
+local function syncFactor()
+	activeFactor[1] = (currentCanvas or viewportScale) * scaleMultiplier
+end
 
 local function watchCamera()
 	if viewportConnection then
@@ -24,46 +39,80 @@ local function watchCamera()
 	if not camera then
 		return
 	end
-	viewportScale = presets.default(camera.ViewportSize)
+	viewportSize = camera.ViewportSize
+	viewportScale = presets.default(viewportSize)
+	syncFactor()
 	viewportConnection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
-		viewportScale = presets.default(camera.ViewportSize)
+		viewportSize = camera.ViewportSize
+		viewportScale = presets.default(viewportSize)
+		syncFactor()
 	end)
 end
 
 watchCamera()
 workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(watchCamera)
 
-local context: Miu.Context<number?> = Miu.Context(nil :: number?)
-
--- Factors are computed once at push time; immediate mode re-pushes every
--- frame, so holder sizes never go stale.
-local function push(config: Config)
-	local size = if config.holder then config.holder.AbsoluteSize else workspace.CurrentCamera.ViewportSize
-	local factor = config.factor or (config.curve or presets.default)(size)
-	context.push(factor)
+local function setScale(s: number)
+	scaleMultiplier = s
+	activeFactor[1] = (currentCanvas or viewportScale) * s
 end
 
-local pop = context.pop
+local function pushFactor(factor: number)
+	depth += 1
+	canvasStack[depth] = factor
+	currentCanvas = factor
+	activeFactor[1] = factor * scaleMultiplier
+end
+
+-- Factors are computed once at push time; immediate mode re-pushes every
+-- frame, so holder sizes never go stale. Curves cache their own lastX -> factor.
+local function push(config: Config)
+	local factor = config.factor
+	if not factor then
+		local size = if config.holder then config.holder.AbsoluteSize else viewportSize
+		factor = (config.curve or presets.default)(size)
+	end
+	depth += 1
+	canvasStack[depth] = factor
+	currentCanvas = factor
+	activeFactor[1] = factor * scaleMultiplier
+end
+
+local function pop()
+	if depth > 0 then
+		canvasStack[depth] = nil
+		depth -= 1
+		currentCanvas = canvasStack[depth]
+		activeFactor[1] = (currentCanvas or viewportScale) * scaleMultiplier
+	end
+end
 
 -- The screen is the canvas when none is pushed.
 local function peek(): number
-	return context.peek() or viewportScale
+	return currentCanvas or viewportScale
 end
 
 local PxCanvas = setmetatable({
 	push = push,
+	pushFactor = pushFactor,
 	pop = pop,
 	peek = peek,
+	_factor = activeFactor,
+	_setScale = setScale,
 }, {
 	__call = function(_, config: Config, fn: (scale: number) -> ()): Config
 		if config == nil and fn == nil then
-			return peek() :: any
+			return (currentCanvas or viewportScale) :: any
 		end
 		push(config)
-		fn(peek())
+		fn(currentCanvas or viewportScale)
 		pop()
 		return config
 	end,
-}) :: Miu.Context<Config, number>
+}) :: Miu.Context<Config, number> & {
+	pushFactor: (factor: number) -> (),
+	_factor: { number },
+	_setScale: (scale: number) -> (),
+}
 
 return PxCanvas

@@ -1,44 +1,76 @@
+--!optimize 2
 local PxCanvas = require("./PxCanvas")
-local PxScale = require("./PxScale")
+local _PxScale = require("./PxScale")
+
+local activeFactor = PxCanvas._factor
 
 -- Scale components pass through untouched; only Offset lives in pixel space.
-local scaleFunctions = {
-	number = function(value: number, scale: number)
-		return math.round(value * scale)
-	end,
-	UDim2 = function(value: UDim2, scale: number)
-		return UDim2.new(
-			value.X.Scale,
-			math.round(value.X.Offset * scale),
-			value.Y.Scale,
-			math.round(value.Y.Offset * scale)
-		)
-	end,
-	UDim = function(value: UDim, scale: number)
-		return UDim.new(value.Scale, math.round(value.Offset * scale))
-	end,
-	Vector2 = function(value: Vector2, scale: number)
-		return Vector2.new(math.round(value.X * scale), math.round(value.Y * scale))
-	end,
-}
-
 local px = setmetatable({
-	even = function(value: number)
-		return math.round(value * (PxCanvas() * PxScale()) * 0.5) * 2
+	factor = function(): number
+		return activeFactor[1]
 	end,
-	scale = function(value: number)
-		return value * (PxCanvas() * PxScale())
+	even = function(value: number): number
+		return math.round(value * activeFactor[1] * 0.5) * 2
 	end,
-	floor = function(value: number)
-		return math.floor(value * (PxCanvas() * PxScale()))
+	scale = function(value: number): number
+		return value * activeFactor[1]
 	end,
-	ceil = function(value: number)
-		return math.ceil(value * (PxCanvas() * PxScale()))
+	floor = function(value: number): number
+		return math.floor(value * activeFactor[1])
+	end,
+	ceil = function(value: number): number
+		return math.ceil(value * activeFactor[1])
+	end,
+	offset = function(x: number, y: number): UDim2
+		local s = activeFactor[1]
+		if s == 1 then
+			return UDim2.fromOffset(math.round(x), math.round(y))
+		end
+		return UDim2.fromOffset(math.round(x * s), math.round(y * s))
+	end,
+	udim2 = function(xs: number, xo: number, ys: number, yo: number): UDim2
+		local s = activeFactor[1]
+		if s == 1 then
+			return UDim2.new(xs, math.round(xo), ys, math.round(yo))
+		end
+		return UDim2.new(xs, math.round(xo * s), ys, math.round(yo * s))
+	end,
+	udim = function(sc: number, off: number): UDim
+		local s = activeFactor[1]
+		if s == 1 then
+			return UDim.new(sc, math.round(off))
+		end
+		return UDim.new(sc, math.round(off * s))
+	end,
+	vec2 = function(x: number, y: number): Vector2
+		local s = activeFactor[1]
+		if s == 1 then
+			return Vector2.new(math.round(x), math.round(y))
+		end
+		return Vector2.new(math.round(x * s), math.round(y * s))
 	end,
 }, {
 	__call = function(_, value)
-		local fn = scaleFunctions[typeof(value)] or error(`px: cannot scale a {typeof(value)}`)
-		return fn(value, (PxCanvas() * PxScale()))
+		local s = activeFactor[1]
+		if type(value) == "number" then
+			return math.round(value * s)
+		end
+		local t = typeof(value)
+		if t == "UDim2" then
+			if s == 1 then
+				return value
+			end
+			local vx, vy = value.X, value.Y
+			return UDim2.new(vx.Scale, math.round(vx.Offset * s), vy.Scale, math.round(vy.Offset * s))
+		elseif t == "UDim" then
+			if s == 1 then
+				return value
+			end
+			return UDim.new(value.Scale, math.round(value.Offset * s))
+		elseif t == "Vector2" then
+			return Vector2.new(math.round(value.X * s), math.round(value.Y * s))
+		end
+		error(`px: cannot scale a {t}`)
 	end,
 })
 

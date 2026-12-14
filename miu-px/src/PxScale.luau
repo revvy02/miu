@@ -1,17 +1,28 @@
+--!optimize 2
 local Miu = require("../miu")
+local PxCanvas = require("./PxCanvas")
 
+local setCanvasScale = PxCanvas._setScale
 local scale = 1
-
-local PxStack: Miu.Context<number> = Miu.Context(1)
+local scaleStack: { number } = {}
+local depth = 0
 
 local function push(factor: number)
-	PxStack.push(scale)
+	depth += 1
+	scaleStack[depth] = scale
 	scale *= factor
+	setCanvasScale(scale)
 end
 
 local function pop()
-	scale = PxStack()
-	PxStack.pop()
+	if depth > 0 then
+		scale = scaleStack[depth]
+		scaleStack[depth] = nil
+		depth -= 1
+	else
+		scale = 1
+	end
+	setCanvasScale(scale)
 end
 
 local function peek(): number
