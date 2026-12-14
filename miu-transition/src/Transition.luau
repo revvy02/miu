@@ -1,48 +1,25 @@
+--!optimize 2
 local Element = require("../miu").Element
 local Miu = require("../miu")
-local DeltaTime = Miu.DeltaTime
 
 local Float = require("./Float")
 local LazyCanvas = require("./LazyCanvas")
 local cubicOut = require("./utils/cubicOut")
-local expTransition = require("./utils/expTransition")
-
---[[
-	Transition - Animated show/hide with position and transparency
-
-	Composes Float + LazyCanvas. Uses a Miu node to hold animation state,
-	then passes computed transforms to Float as props.
-
-	Functional: Transition(props, fn). fn(visible) renders the content; `visible` is false once
-	fully hidden so the caller can skip its children. The call also returns `visible`.
-
-	Note: Transform animations (widthTransform/heightTransform) clip content
-	because LazyCanvas is inside Float's content frame, which fills the
-	transformed container. To fix, content would need to render twice:
-	1. Inside content frame (invisible) — drives AutomaticSize measurement
-	2. Inside renderFloatingChildren → LazyCanvas — visible at untransformed size
-
-	Presets: `preset` names a common animation shape; any explicitly passed
-	prop overrides the preset's value (explicit prop > preset > default).
-		slideDiagonal  - diagonal slide + fade (same as the built-in defaults)
-		slideDown      - vertical reveal in place + fade (dropdowns, panels)
-		fade           - fade in place, no motion (overlays)
-		collapseHeight - fade + height shrink, no slide (list rows, collapsibles)
-		collapseWidth  - fade + width shrink, no slide
-		collapseBoth   - fade + both-axis shrink, no slide (2D grids)
-
-	Usage:
-		Transition({ id = "id", show = true, size = UDim2.fromScale(1, 1) }, function(visible)
-			if visible then
-				Element("TextLabel", { Text = "Hello" })
-			end
-		end)
-]]
 
 local CENTER = UDim2.fromScale(0.5, 0.5)
+local CENTER_ANCHOR = Vector2.new(0.5, 0.5)
 local DECAY = 12
 local IN_DIRECTION = UDim2.fromScale(-1.5, -0.5)
 local OUT_DIRECTION = UDim2.fromScale(1.5, -0.5)
+local FULL_SIZE = UDim2.fromScale(1, 1)
+local FLOAT_OVERSIZE = UDim2.fromScale(3, 3)
+local FLOAT_INNER_SIZE = UDim2.fromScale(1 / 3, 1 / 3)
+local FLOAT_INNER_PROPS = table.freeze({
+	BackgroundTransparency = 1,
+	Size = FLOAT_INNER_SIZE,
+	Position = CENTER,
+	AnchorPoint = CENTER_ANCHOR,
+})
 
 local PRESETS = {
 	slideDiagonal = table.freeze({
@@ -97,7 +74,6 @@ local function Transition(props, fn)
 		then PRESETS[props.preset] or error(`Transition: unknown preset "{props.preset}"`, 2)
 		else NO_PRESET
 
-	local dt = DeltaTime()
 	local show = props.show
 	local decay = resolve(props.decay, preset.decay, DECAY)
 	local animateDirection = resolve(props.animateDirection, preset.animateDirection, true)
@@ -111,63 +87,79 @@ local function Transition(props, fn)
 	local state = Miu(props.id)
 
 	if state.alpha == nil then
-		state.alpha = 1 --show and 1 or 0
-		state.targetPosition = show and animateInDirection or animateOutDirection
+		state.alpha = 1
+		state.targetPosition = if show then animateInDirection else animateOutDirection
 	end
 
 	if show and state.alpha >= 1 then
 		state.targetPosition = animateInDirection
 	end
 
-	local targetAlpha = show and 0 or 1
+	local targetAlpha = if show then 0 else 1
 	local targetPosition = if show then (props.contentPosition or CENTER) else animateOutDirection
-	local factor = 1 - math.exp(-decay * dt)
+	local alpha = state.alpha
 
-	state.alpha = expTransition(state.alpha, targetAlpha, decay, dt)
-	state.targetPosition = state.targetPosition:Lerp(targetPosition, factor)
+	local needsAlpha = alpha ~= targetAlpha
+	local needsPos = animateDirection and state.targetPosition ~= targetPosition
+
+	if needsAlpha or needsPos then
+		local now = os.clock()
+		local prevTime = state.time
+		state.time = now
+		local dt = if prevTime then (now - prevTime) else 0
+		local expFactor = math.exp(-decay * dt)
+
+		if needsAlpha then
+			local nextAlpha = targetAlpha + (alpha - targetAlpha) * expFactor
+			if math.abs(targetAlpha - nextAlpha) < 0.01 then
+				alpha = targetAlpha
+			else
+				alpha = nextAlpha
+			end
+			state.alpha = alpha
+		end
+
+		if needsPos then
+			if alpha == targetAlpha then
+				state.targetPosition = targetPosition
+			else
+				state.targetPosition = state.targetPosition:Lerp(targetPosition, 1 - expFactor)
+			end
+		end
+	else
+		state.time = nil
+	end
 
 	local baseTransparency = props.groupTransparency or 0
-	local animTransparency = animateTransparency and mapTransparency(state.alpha) or 0
+	local animTransparency = if animateTransparency then (if alpha == 0 then 0 else mapTransparency(alpha)) else 0
 	local groupTransparency = math.max(baseTransparency, animTransparency)
 
-	-- Wrap renderFloatingChildren in an oversized LazyCanvas so floating
-	-- children (shadows) fade with the transition without being clipped.
-	-- AutomaticSize=XY keeps the oversize from bubbling into ancestor
-	-- AutomaticSize cascades; without it, every wrapping `auto-size` parent
-	-- measures the 3x bounds instead of the actual shadow content.
 	local renderFloatingChildren = props.renderFloatingChildren
 	if renderFloatingChildren then
+		local origFloating = renderFloatingChildren
 		renderFloatingChildren = function()
 			LazyCanvas.push({
 				groupTransparency = groupTransparency,
 				groupColor = props.groupColor,
-				size = UDim2.fromScale(3, 3),
+				size = FLOAT_OVERSIZE,
 				automaticSize = Enum.AutomaticSize.XY,
-				position = UDim2.fromScale(0.5, 0.5),
-				anchorPoint = Vector2.new(0.5, 0.5),
+				position = CENTER,
+				anchorPoint = CENTER_ANCHOR,
 			})
-			Element.push("Frame", {
-				BackgroundTransparency = 1,
-				Size = UDim2.fromScale(1 / 3, 1 / 3),
-				Position = UDim2.fromScale(0.5, 0.5),
-				AnchorPoint = Vector2.new(0.5, 0.5),
-			})
-			props.renderFloatingChildren()
+			Element.push("Frame", FLOAT_INNER_PROPS)
+			origFloating()
 			Element.pop()
 			LazyCanvas.pop()
 		end
 	end
 
-	local visible = state.alpha < 1
+	local visible = alpha < 1
 
 	Float({
-		-- Identity-keyed container: without this the row container falls back to an
-		-- AUTO-CURSOR id while the animation state above is keyed by props.id — the
-		-- two key spaces shear whenever list positions shift mid-removal (containers
-		-- adopted by the wrong records: duplicated rows, frozen ghost cards).
 		id = props.id,
-		widthTransform = props.widthTransform or animateWidthTransform and (1 - state.alpha) or 1,
-		heightTransform = props.heightTransform or animateHeightTransform and (1 - state.alpha) or 1,
+		widthTransform = props.widthTransform or (if animateWidthTransform then (1 - alpha) else 1),
+		heightTransform = props.heightTransform or (if animateHeightTransform then (1 - alpha) else 1),
+		scale = props.scale,
 
 		size = props.size,
 		automaticSize = props.automaticSize,
@@ -181,14 +173,14 @@ local function Transition(props, fn)
 		zIndex = props.zIndex,
 		layoutOrder = props.layoutOrder,
 		tags = props.tags,
-		contentAnchorPoint = Vector2.new(0.5, 0.5),
-		contentPosition = animateDirection and state.targetPosition or props.contentPosition or nil,
+		contentAnchorPoint = CENTER_ANCHOR,
+		contentPosition = if animateDirection then state.targetPosition else props.contentPosition,
 		renderFloatingChildren = renderFloatingChildren,
 	}, function()
 		LazyCanvas.push({
 			groupTransparency = groupTransparency,
 			groupColor = props.groupColor,
-			size = UDim2.fromScale(1, 1),
+			size = FULL_SIZE,
 		})
 		if fn then
 			fn(visible)
