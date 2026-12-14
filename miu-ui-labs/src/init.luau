@@ -17,25 +17,31 @@ local function MiuStory(config, render)
 		controls = config.controls,
 	}, function(props)
 		local controls = props.controls
+		local target = props.target
+		local canvasConfig = { holder = target }
 
 		local unsubscribe = props.subscribe(function(values)
 			controls = values
 		end)
 
+		local function drawStory()
+			render(controls, target)
+		end
+
+		local function drawCanvas()
+			-- Stories scale to the story canvas, not the monitor
+			PxCanvas(canvasConfig, drawStory)
+		end
+
 		local connection = RunService.PreRender:Connect(function()
-			Portal(props.target, "story", function()
-				-- Stories scale to the story canvas, not the monitor
-				PxCanvas({ holder = props.target }, function()
-					render(controls, props.target)
-				end)
-			end)
+			Portal(target, "story", drawCanvas)
 		end)
 
 		return function()
 			connection:Disconnect()
 			unsubscribe()
 			-- Final empty pass triggers prune → unmounts all miu nodes
-			Portal(props.target, "story", function() end)
+			Portal(target, "story", function() end)
 		end
 	end)
 end
