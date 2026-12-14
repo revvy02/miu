@@ -1,17 +1,26 @@
+--!optimize 2
 local miu = require("./scope")
 local unmounting = require("./unmounting")
+
+local MIU_PUSH = miu.push
+local MIU_POP = miu.pop
+local MIU_PEEK = miu.peek
+local MIU_PRUNE = miu.prune
 
 local function on_remove(_parent, _id, child)
 	unmounting(child)
 end
 
 local function reactor_pop()
-	miu.prune(miu.peek(), on_remove)
-	miu.pop()
+	local current = MIU_PEEK()
+	if next(current.children) ~= nil then
+		MIU_PRUNE(current, on_remove)
+	end
+	MIU_POP()
 end
 
 local function push(target, id)
-	local node = miu.push(id)
+	local node = MIU_PUSH(id)
 	node.isPortal = true
 	node.instance = target
 	return node
@@ -26,7 +35,10 @@ local function scope(target, id, fn)
 	if fn then
 		fn(node)
 	end
-	reactor_pop()
+	if next(node.children) ~= nil then
+		MIU_PRUNE(node, on_remove)
+	end
+	MIU_POP()
 	return node
 end
 

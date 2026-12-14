@@ -1,20 +1,19 @@
+--!optimize 2
 local scope = require("./scope")
 
 -- Seconds since this call site last ran, kept on its own persistent node so
 -- every caller measures its own cadence.
 local function DeltaTime(id): number
-	local node = scope.push(id)
+	local node = scope(id)
 
 	local now = os.clock()
-	if not node.time then
-		node.time = now
-	end
-	local dt = now - node.time
+	local prev = node.time
 	node.time = now
+	if not prev then
+		return 0
+	end
 
-	scope.pop()
-
-	return dt
+	return now - prev
 end
 
 return DeltaTime

@@ -1,3 +1,4 @@
+--!optimize 2
 local classes = require("./classes")
 local miu = require("./scope")
 local unmounting = require("./unmounting")
@@ -55,7 +56,9 @@ type function MiuProps(selector: type)
 	)
 	props:setproperty(
 		types.singleton("tags"),
-		types.optional(types.newtable(nil, { index = types.number, readresult = types.string, writeresult = types.string }))
+		types.optional(
+			types.newtable(nil, { index = types.number, readresult = types.string, writeresult = types.string })
+		)
 	)
 	props:setproperty(types.singleton("events"), types.optional(events))
 	props:setindexer(types.string, types.never)
@@ -63,6 +66,10 @@ type function MiuProps(selector: type)
 end
 
 local MIU_PUSH = miu.push
+local MIU_POP = miu.pop
+local MIU_PEEK = miu.peek
+local MIU_PRUNE = miu.prune
+local EMPTY_PROPS: any = table.freeze({})
 
 -- Set _G._MIU_PROFILER_LABELS = true before miu is first required to wrap each element's prop
 -- update in microprofiler labels (update, hydrate_*). Off by default: they cost a few percent of
@@ -74,30 +81,45 @@ local function on_remove(_parent, _id, child)
 end
 
 local function reactor_pop()
-	miu.prune(miu.peek(), on_remove)
-	miu.pop()
+	local current = MIU_PEEK()
+	if next(current.children) ~= nil then
+		MIU_PRUNE(current, on_remove)
+	end
+	MIU_POP()
 end
 
-local function attributes(instance, new, old)
+local function attributes(node, instance, new, old)
 	if PROFILER_LABELS then
 		debug.profilebegin("hydrate_attributes")
 	end
 	if old then
+		local matched = 0
+		local count = 0
 		for attr, val in new do
-			if old[attr] ~= val then
+			count += 1
+			local oldVal = old[attr]
+			if oldVal ~= nil then
+				matched += 1
+			end
+			if oldVal ~= val then
 				instance:SetAttribute(attr, val)
 			end
 		end
-
-		for attr in old do
-			if new[attr] == nil then
-				instance:SetAttribute(attr, nil)
+		if matched < (node.attrCount or 0) then
+			for attr in old do
+				if new[attr] == nil then
+					instance:SetAttribute(attr, nil)
+				end
 			end
 		end
+		node.attrCount = count
 	else
+		local count = 0
 		for attr, val in new do
+			count += 1
 			instance:SetAttribute(attr, val)
 		end
+		node.attrCount = count
 	end
 	if PROFILER_LABELS then
 		debug.profileend()
@@ -105,31 +127,30 @@ local function attributes(instance, new, old)
 end
 
 -- Tags usually come from an inline table literal, so they arrive as a fresh table every walk
--- holding the same entries. Compared index by index both ways, not by length: a literal with a
--- conditional entry can have nil holes, which make # unreliable.
-local function sameTags(a, b)
-	for i, tag in a do
-		if b[i] ~= tag then
+-- holding the same entries. Comparing index-by-index while counting entries proves equality
+-- in one pass (even with nil holes) when the count matches the cached oldCount.
+local function sameTagsCounted(new, old, oldCount)
+	local n = 0
+	for i, tag in new do
+		if old[i] ~= tag then
 			return false
 		end
+		n += 1
 	end
-	for i, tag in b do
-		if a[i] ~= tag then
-			return false
-		end
-	end
-	return true
+	return n == oldCount
 end
 
-local function tags(instance, new, old)
-	if old and sameTags(new, old) then
+local function tags(node, instance, new, old)
+	if old and sameTagsCounted(new, old, node.tagCount) then
 		return
 	end
 	if PROFILER_LABELS then
 		debug.profilebegin("hydrate_tags")
 	end
+	local count = 0
 	if old then
 		for _, tag in new do
+			count += 1
 			if not table.find(old, tag) then
 				instance:AddTag(tag)
 			end
@@ -141,9 +162,11 @@ local function tags(instance, new, old)
 		end
 	else
 		for _, tag in new do
+			count += 1
 			instance:AddTag(tag)
 		end
 	end
+	node.tagCount = count
 	if PROFILER_LABELS then
 		debug.profileend()
 	end
@@ -153,13 +176,23 @@ end
 -- reconnect every event every frame. Instead we connect ONCE to a trampoline that dispatches
 -- to the current handler, and per frame just swap the stored handler ref (a field write). The
 -- connection is created when an event name first appears and torn down only when it's dropped.
-local function events(node, instance, new, old)
+local function events(node, instance, new)
 	if PROFILER_LABELS then
 		debug.profilebegin("hydrate_events")
 	end
 	local handlers = node.events
+	if not handlers then
+		handlers = {}
+		node.events = handlers
+	end
 	local connections = node.connections
+	if not connections then
+		connections = {}
+		node.connections = connections
+	end
 
+	local eventCount = node.eventCount or 0
+	local seen = 0
 	for name, handler in new do
 		if connections[name] == nil then
 			connections[name] = instance[name]:Connect(function(...)
@@ -169,19 +202,23 @@ local function events(node, instance, new, old)
 				end
 				return nil
 			end)
+			eventCount += 1
 		end
+		seen += 1
 		handlers[name] = handler
 	end
 
-	if old then
-		for name in old do
+	if seen < eventCount then
+		for name, conn in connections do
 			if new[name] == nil then
-				connections[name]:Disconnect()
+				conn:Disconnect()
 				connections[name] = nil
 				handlers[name] = nil
+				eventCount -= 1
 			end
 		end
 	end
+	node.eventCount = eventCount
 	if PROFILER_LABELS then
 		debug.profileend()
 	end
@@ -201,11 +238,11 @@ local function update(node, newProps)
 		local old = oldProps[k]
 		if old ~= v then
 			if k == "tags" then
-				tags(instance, v, old)
+				tags(node, instance, v, old)
 			elseif k == "events" then
-				events(node, instance, v, old)
+				events(node, instance, v)
 			elseif k == "attributes" then
-				attributes(instance, v, old)
+				attributes(node, instance, v, old)
 			elseif k ~= "id" then
 				instance[k] = v
 			end
@@ -217,35 +254,37 @@ local function update(node, newProps)
 end
 
 local function push<C, T>(class: C & (string | ""), propsIn: MiuProps<C>?): MiuNode<T>
-	local props: any = propsIn or {}
+	local props: any = propsIn or EMPTY_PROPS
 	local node = MIU_PUSH(props.id)
 
 	if not node.mounted then
-		node.instance = Instance.new(class :: any)
+		local instance = Instance.new(class :: any)
+		node.instance = instance
 		-- Name the instance after its id so the Explorer reads as the tree you wrote. Auto-cursor
 		-- ids are numbers, which still beats a pile of identically named siblings. Creation only —
 		-- an id never changes, and an explicit Name prop wins (update() writes it right below).
 		if props.Name == nil then
-			node.instance.Name = tostring(node.id)
+			instance.Name = tostring(node.id)
 		end
-		node.instance.Parent = node.parent.instance
-		node.parentInstance = node.parent.instance
+		local parentInstance = node.parent.instance
+		instance.Parent = parentInstance
+		node.parentInstance = parentInstance
 
-		node.events = {}
-		node.connections = {}
-
-		node.props = {}
+		node.props = EMPTY_PROPS
 		node.mounted = true
 	elseif node.parentInstance ~= node.parent.instance then
 		-- Compared against the parent miu assigned last, not Instance.Parent: reading a property
 		-- is an engine call, per element per walk. Only miu parents these instances, so the two
 		-- agree; one reparented from outside miu is no longer moved back.
-		node.instance.Parent = node.parent.instance
-		node.parentInstance = node.parent.instance
+		local parentInstance = node.parent.instance
+		node.instance.Parent = parentInstance
+		node.parentInstance = parentInstance
 	end
 
-	update(node, props)
-	node.props = props
+	if props ~= node.props then
+		update(node, props)
+		node.props = props
+	end
 
 	return node :: any
 end
@@ -265,8 +304,10 @@ return setmetatable({
 		if fn then
 			fn(node)
 		end
-		miu.prune(node, on_remove)
-		miu.pop()
+		if next(node.children) ~= nil then
+			MIU_PRUNE(node, on_remove)
+		end
+		MIU_POP()
 		return node :: any
 	end,
 })

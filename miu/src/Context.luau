@@ -1,3 +1,4 @@
+--!optimize 2
 export type Context<In, Out = In> = typeof(setmetatable(
 	{} :: {
 		push: (value: In) -> (),
@@ -10,24 +11,38 @@ export type Context<In, Out = In> = typeof(setmetatable(
 ))
 
 local function Context<T>(default: T): Context<T>
-	local stack = { default }
+	local top: T = default
+	local depth = 0
+	local stack: { T } = {}
 
 	local function push(value: T)
-		table.insert(stack, value)
+		depth += 1
+		stack[depth] = top
+		top = value
 	end
 
 	local function pop()
-		table.remove(stack)
+		if depth > 0 then
+			top = stack[depth]
+			stack[depth] = nil :: any
+			depth -= 1
+		else
+			top = default
+		end
 	end
 
 	local function peek(): T
-		return stack[#stack]
+		return top
 	end
 
 	local function scope(value: T, fn: (T) -> ()): T
-		push(value)
+		depth += 1
+		stack[depth] = top
+		top = value
 		fn(value)
-		pop()
+		top = stack[depth]
+		stack[depth] = nil :: any
+		depth -= 1
 		return value
 	end
 
@@ -39,7 +54,7 @@ local function Context<T>(default: T): Context<T>
 		}, {
 			__call = function(_, value: T, fn: (T) -> ()): T
 				if value == nil and fn == nil then
-					return peek()
+					return top
 				else
 					return scope(value, fn)
 				end
