@@ -1,5 +1,7 @@
-local DeltaTime = require("./DeltaTime")
 local scope = require("./scope")
+
+local SETTLE_EPS = 1e-4
+local SETTLE_DECAY = 12 -- e^-12 ~= 6e-6 residual
 
 -- Framerate-independent easing toward `goal`, stored on a persistent miu node. Numbers ease
 -- exponentially; any Lerp-able value (Color3, UDim2, Vector2/3, CFrame, …) eases via :Lerp with
@@ -11,18 +13,52 @@ local scope = require("./scope")
 -- evaluate in source order, so reordering two of them would swap their state silently).
 local function Smooth(goal, rate, id)
 	local node = scope(id)
-	if node.value == nil then
+	local val = node.value
+	if val == nil then
 		node.value = goal
+		node.goal = goal
+		node.time = nil
+		return goal
 	end
 
-	local decay = math.exp(-(rate or 12) * DeltaTime())
+	if val == goal then
+		node.time = nil
+		return goal
+	end
+
+	local now = os.clock()
+	local prevTime = node.time
+	node.time = now
+	local dt = if prevTime then math.min(now - prevTime, 0.1) else (1 / 60)
+
+	local r = rate or 12
+	if node.goal ~= goal then
+		node.goal = goal
+		node.elapsed = 0
+	end
+	local elapsed = (node.elapsed or 0) + dt
+	node.elapsed = elapsed
+
+	if r * elapsed >= SETTLE_DECAY then
+		node.value = goal
+		node.time = nil
+		return goal
+	end
+
+	local decay = math.exp(-r * dt)
 	if type(goal) == "number" then
-		node.value = goal + (node.value - goal) * decay
+		local nextVal = goal + (val - goal) * decay
+		if math.abs(goal - nextVal) < SETTLE_EPS then
+			nextVal = goal
+			node.time = nil
+		end
+		node.value = nextVal
+		return nextVal
 	else
-		node.value = (node.value :: any):Lerp(goal, 1 - decay)
+		local nextVal = (val :: any):Lerp(goal, 1 - decay)
+		node.value = nextVal
+		return nextVal
 	end
-
-	return node.value
 end
 
 return Smooth
